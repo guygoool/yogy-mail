@@ -8,7 +8,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>מייל מוכן</title>
 <!-- Static page: no analytics, no outside scripts or fonts, nothing sent anywhere.
-     The draft rides after the # (never sent to the server). Format: #v1.<base64url of UTF-8 JSON {"t":to,"s":subject,"b":body}>
+     The draft rides after the # (never sent to the server). Format: #v2<base64url of raw-deflated UTF-8 JSON {"t":to,"s":subject,"b":body}>
+     (no dot: WhatsApp on iPhone ends the link at a dot). Old links #v1.<base64url of the JSON, uncompressed> still open.
      The link is made by bin/email-link. -->
 <style>
   body { font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; margin: 0; padding: 20px; background: #f6f6f4; color: #1d1d1b; line-height: 1.5; }
@@ -43,22 +44,39 @@
 
   function fail(msg) { title.textContent = msg; title.className = "err"; }
 
-  function decode(hash) {
-    var m = /^#v1\.([A-Za-z0-9_-]+)$/.exec(hash);
-    if (!m) return null;
-    var b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+  function b64bytes(s) {
+    var b64 = s.replace(/-/g, "+").replace(/_/g, "/");
     while (b64.length % 4) b64 += "=";
     var bin = atob(b64), bytes = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    var d = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return bytes;
+  }
+
+  function inflate(bytes) {
+    var ds = new DecompressionStream("deflate-raw");
+    return new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer();
+  }
+
+  function check(json) {
+    var d = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json));
     if (typeof d.t !== "string" || typeof d.s !== "string" || typeof d.b !== "string") return null;
     if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(d.t)) return null;
     return d;
   }
 
-  var d;
-  try { d = decode(location.hash); } catch (e) { d = null; }
-  if (!d) { fail("הקישור לא תקין או חסר. אפשר לבקש מהבוט קישור חדש."); return; }
+  function decode(hash) {
+    var m = /^#v2([A-Za-z0-9_-]+)$/.exec(hash);
+    if (m) return inflate(b64bytes(m[1])).then(function (buf) { return check(new Uint8Array(buf)); });
+    m = /^#v1\.([A-Za-z0-9_-]+)$/.exec(hash);
+    if (m) return Promise.resolve(check(b64bytes(m[1])));
+    return Promise.resolve(null);
+  }
+
+  var got = location.hash.length;
+  var p;
+  try { p = decode(location.hash); } catch (e) { p = Promise.resolve(null); }
+  p.catch(function () { return null; }).then(function (d) {
+  if (!d) { fail("הקישור לא תקין או חסר. אפשר לבקש מהבוט קישור חדש. (" + got + " תווים אחרי ה-#)"); return; }
 
   var body = d.b.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n");  // RFC 6068: CRLF line breaks
   var mailto = "mailto:" + d.t + "?subject=" + encodeURIComponent(d.s) + "&body=" + encodeURIComponent(body);
@@ -88,6 +106,7 @@
 
   title.textContent = "אם המייל לא נפתח, ללחוץ על הכפתור:";
   openMail();
+  });
 })();
 </script>
 </body>
